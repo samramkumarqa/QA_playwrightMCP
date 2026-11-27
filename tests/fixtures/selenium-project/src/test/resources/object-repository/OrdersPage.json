@@ -1,0 +1,13 @@
+{
+  "page": "OrdersPage",
+  "url": "/orders.html",
+  "readyElement": "ordersEmptyText",
+  "elements": {
+    "ordersEmptyText": {
+      "strategy": "testId",
+      "value": "orders-empty",
+      "kind": "text",
+      "description": "Text \"No orders yet\""
+    }
+  }
+}

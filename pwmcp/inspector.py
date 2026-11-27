@@ -13,6 +13,11 @@ SCRIPT = Path(__file__).with_name("inspect_page.js")
 
 
 def inspect_page(project: Project, url_path: str = "/", login: bool = True, timeout: int = 120) -> str:
+    if project.is_selenium:
+        from . import inspect_py
+
+        return format_inspection(inspect_py.inspect_page(project, url_path, login),
+                                 how="Put a locator in the object repository JSON as shown")
     problems = project.setup_problems()
     if problems:
         raise ProjectError(" ".join(problems))
@@ -34,7 +39,7 @@ def inspect_page(project: Project, url_path: str = "/", login: bool = True, time
     return format_inspection(data)
 
 
-def format_inspection(data: dict) -> str:
+def format_inspection(data: dict, how: str = "") -> str:
     lines = [f"Page: {data.get('url', '?')}  (title: {data.get('title', '')})",
              f"Logged in first: {'yes' if data.get('loggedIn') else 'no'} · test id attribute: {data.get('testIdAttribute')}"]
     if data.get("requested") and data.get("url") and data["requested"].strip("/") not in data["url"]:
@@ -44,7 +49,7 @@ def format_inspection(data: dict) -> str:
     els = data.get("elements") or []
     if els:
         lines.append("")
-        lines.append("Elements (locator · unique? · visible? · text/label):")
+        lines.append("Elements (locator · unique? · visible? · text/label)" + (f". {how}:" if how else ":"))
         for e in els:
             flags = ("unique" if e.get("unique") else f"{e.get('matches')} matches") + ("" if e.get("visible") else ", hidden")
             what = e.get("label") or e.get("text") or ""

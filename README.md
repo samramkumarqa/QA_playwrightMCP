@@ -1,10 +1,24 @@
 # 🩺 Playwright Test Fixer: an MCP server for your IDE
 
-When a Playwright test fails, ask the AI in **IntelliJ** (or VS Code) *"why is TC-004 failing?"*.
+When a test fails, ask the AI in **IntelliJ** (or VS Code) *"why is TC-004 failing?"*.
 Through this [MCP](https://modelcontextprotocol.io) server the AI **runs the test**, reads the error, the
 failing lines, the page-object locators and a **snapshot of the page at the moment of failure**, opens
 the live page to see the **real locators**, and **proposes a fix as a diff**. Nothing is written until
-**you approve it**; then the change lands in your JavaScript files and the test is re-run.
+**you approve it**; then the change lands in your files and the test is re-run.
+
+Works with **Playwright (JavaScript)** and **Selenium (Java + TestNG + Maven)** Page Object Model projects,
+as the AI Automation Code Generator makes them.
+
+**New in 2.0**
+- **Triage the whole suite**: every failure is re-run to separate **flaky** tests from **real** failures,
+  and real failures are **grouped by root cause**. One broken locator that fails five tests shows up as one
+  problem with one fix.
+- **Memory**: every applied fix is remembered, with whether it worked, was undone, or didn't make the test
+  pass. Flaky history and notes are remembered too. The AI sees the relevant part next to every failure,
+  so a problem fixed last month is recognized straight away.
+- **Selenium (Java) support**: runs tests through Maven, reads the Surefire reports and Java stack traces,
+  maps `CartPage.CHECKOUT_BUTTON` to its locator in the JSON object repository, explains Selenium exceptions,
+  checks Java syntax before a fix is proposed, and shows the screenshot BaseTest saves.
 
 Works with any MCP-capable AI plugin (GitHub Copilot, Claude Code, JetBrains AI Assistant, DevoxxGenie)
 and any model; set up here with **GitHub Copilot** in a JetBrains IDE.
@@ -15,6 +29,21 @@ and any model; set up here with **GitHub Copilot** in a JetBrains IDE.
 > **Playwright Test Fixer** (keeps that project green, inside the IDE).
 
 ## What a session looks like
+
+**Triage first** (`/triage_suite`):
+```
+You:  What's wrong with the suite?
+AI:   → triage_failures(reruns=2)
+      TRIAGE of 14 Selenium (Java + TestNG) tests: 10 passed, 3 failing every time, 1 flaky, 0 skipped.
+      REAL FAILURES, grouped by cause:
+      1. [locator] Element not found: a locator is out of date
+         cause: CartPage.CHECKOUT_BUTTON (testId='checkout-btn') in …/CartPage.json  -> one root cause, 3 tests
+         memory: [same element] 2026-10-14 fix 3f9a1c2e for TC-004 … (worked)
+      FLAKY: FR04Test › TC-005 … passed 2 of 2 re-runs; flaky 3 times so far
+AI:   Three tests share one broken locator; last time the fix was in CartPage.json. Fix that first?
+```
+
+**Then fix one**:
 
 ```
 You:  TC-004 is failing, fix it.
@@ -37,15 +66,18 @@ AI:   → apply_fix("3f9a1c2e")  → run_tests(grep="TC-004")   1 passed ✅
 
 | Tool | What it gives the AI |
 |---|---|
-| `run_tests(spec, grep)` | Runs `npx playwright test` with the JSON reporter; pass/fail per test with the first error line. Reports setup problems (no `npm install`, no `.env`, no browser) in plain words. |
-| `get_failure_details(test)` | Error and call log, the failing spec lines (marked), the **page-object elements on those lines with their locators and JSON file**, the **accessibility snapshot of the page when it failed**, and hints for common causes (strict-mode violation, missing element, still on the login page, wrong text…). |
-| `inspect_page(url_path)` | Opens the page in a headless browser (logging in with the project's own `LoginPage` and `.env`) and lists elements with working locators, and whether each is **unique** and **visible**. |
+| `run_tests(spec, grep)` | Runs the tests (`npx playwright test`, or `mvn test` for Selenium); pass/fail per test with the first error line. Reports setup problems (no `npm install`, no Maven/JDK, no `.env`, no browser, compile errors) in plain words. |
+| `triage_failures(spec, grep, reruns)` | Runs the suite, re-runs every failure (1-5 times) to separate **flaky** from **real** failures, and groups real failures by cause: setup, out-of-date locator, wrong page, different value (test data or app defect), code error, timeout. Saves `.pwmcp/triage-report.md`. |
+| `get_failure_details(test)` | Error and call log, the failing lines (marked), the **page-object elements on those lines with their locators and JSON file**, the **accessibility snapshot of the page when it failed** (Playwright) or the screenshot (Selenium), hints for common causes, the cause type, and **what memory knows** about this test or element. |
+| `inspect_page(url_path)` | Opens the page in a headless browser (logging in with the project's own `LoginPage` and `.env`) and lists elements with working locators, and whether each is **unique** and **visible**. For Selenium projects the locators are shown as object-repository entries (`"strategy": "testId", "value": "checkout"`), ready for the JSON. |
 | `find_elements(query)` | Searches the object repository (`"cart button"` → `commonPage.shoppingCartLink`) so fixes reuse page objects instead of raw locators. |
 | `read_file`, `list_project_files` | Project files with line numbers. `.env`, `node_modules` and `.git` are off limits. |
-| `propose_fix(file, old_text, new_text, reason)` | Prepares a change and returns a **diff + fix id**. **Writes nothing.** Rejects changes that would break JSON or JavaScript syntax (`node --check`). |
+| `propose_fix(file, old_text, new_text, reason, test)` | Prepares a change and returns a **diff + fix id**. **Writes nothing.** Rejects changes that would break JSON, JavaScript (`node --check`), Java (tree-sitter) or XML syntax. |
 | `apply_fix(fix_id)` | Writes an approved fix, after checking the file hasn't changed since the proposal; keeps a backup. |
 | `undo_fix(fix_id)`, `list_fixes()` | Restore the backup; see pending / applied / undone fixes. |
-| Prompt **`/fix_failing_test`** | Slash command that runs the whole guided workflow. |
+| `recall(query)` | Searches memory: earlier fixes and whether they held, flaky tests, notes. |
+| `remember(note, test)` | Keeps a note for future sessions, when you ask (e.g. *"TC-007 fails on Mondays: no delivery slots"*). |
+| Prompts **`/triage_suite`**, **`/fix_failing_test`** | Slash commands that run the guided workflows. |
 
 ### Human in the loop, enforced in three places
 1. `propose_fix` can't write. Only `apply_fix` writes, and only a fix that was proposed, to a file that
@@ -65,22 +97,32 @@ cd ~/AI/QA_playwrightMCP
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
+python -m playwright install chromium     # only needed for inspect_page on Selenium projects
 ```
 
-**2. Have a Playwright project ready** (e.g. one generated by the AI Automation Code Generator):
+**2. Have a project ready** (e.g. one generated by the AI Automation Code Generator).
+
+Playwright:
 ```bash
 cd ~/AI/playwright-pom-saucedemo-com
 npm install
 npx playwright install chromium
 cp .env.example .env      # then fill in BASE_URL, APP_USERNAME, APP_PASSWORD
 ```
+Selenium (needs a JDK 17+ and Maven; `brew install openjdk@17 maven`):
+```bash
+cd ~/AI/selenium-pom-saucedemo-com
+cp .env.example .env      # then fill in BASE_URL, APP_USERNAME, APP_PASSWORD
+mvn test-compile          # downloads the dependencies once
+```
+`PW_PROJECT_DIR` points at either kind; the server works out which it is.
 
 **3. Install GitHub Copilot:** Settings → Plugins → Marketplace → **GitHub Copilot** → Install →
 restart, then sign in with your GitHub account (Copilot icon in the toolbar).
 
 **4. Add the server:** Settings → Tools → **GitHub Copilot** → **Model Context Protocol (MCP)** →
 **Configure**. This opens `mcp.json`: paste [`examples/copilot/mcp.json`](examples/copilot/mcp.json)
-with your two paths, and save. The server shows up with its 10 tools.
+with your two paths, and save. The server shows up with its 13 tools.
 
 **5. Use it:** open Copilot Chat, switch the mode to **Agent**, and ask *"Run the tests and fix the
 failing ones"*. Copilot asks before each tool call; approve `apply_fix` only for a diff you agree with.
@@ -103,15 +145,20 @@ Every tool also takes an optional `project_dir`, so one server can work on sever
 
 ```
 pwmcp/
-  server.py         MCP tools, prompt and instructions (MCP Python SDK 2.x, stdio)
-  runner.py         runs Playwright with the JSON reporter; parses results, stack frames and
-                    error-context.md (page snapshot); builds failure details and hints
-  inspector.py      runs inspect_page.js inside the project (its own @playwright/test + LoginPage)
-  fixes.py          propose → apply → undo, with diffs, syntax checks, conflict check and backups
-  project.py        project location, path safety (.env/node_modules blocked), object-repository search
+  server.py         MCP tools, prompts and instructions (MCP Python SDK 2.x, stdio)
+  runner.py         runs the tests (Playwright: JSON reporter; Selenium: via selenium.py); parses results,
+                    stack frames and error-context.md (page snapshot); builds failure details and hints
+  selenium.py       mvn test with -Dtest selection, Surefire XML, Java stack frames, Selenium hints
+  triage.py         re-runs failures (flaky vs real), classifies causes, groups shared root causes
+  memory.py         fixes and their outcome, flaky history and notes (.pwmcp/memory.json)
+  inspector.py      inspect_page: inspect_page.js inside a Playwright project (its own LoginPage),
+  inspect_py.py     or Python Playwright for Selenium projects (logs in via LoginPage's JSON + .env)
+  fixes.py          propose → apply → undo, with diffs, syntax checks (JSON, JS, Java, XML), conflict check, backups
+  project.py        project kind and location, path safety (.env/node_modules/target blocked), object-repository search
 ```
 
-Fixes, backups and the last run are kept in `<project>/.pwmcp/` (git-ignored automatically).
+Fixes, backups, the last run, triage reports and the memory are kept in `<project>/.pwmcp/` (git-ignored
+automatically). The memory is per machine; copy `.pwmcp/memory.json` to share it with a colleague.
 
 ## Tests
 
@@ -121,10 +168,16 @@ pytest
 ```
 - `tests/test_core.py`: path safety, repository search, proposal validation, apply/undo and conflict
   rules, report parsing, hints.
+- `tests/test_selenium.py`: Selenium projects: detection, Maven test selection, Surefire parsing, failure
+  details, cause classification, triage, Java fixes, compile errors, and a real `inspect_page` login. Maven
+  is replaced by `tests/fake_mvn.py`, which writes real-format Surefire reports.
+- `tests/test_memory.py`: fixes and whether they held (worked / didn't / undone), flaky history, notes,
+  and what a failure is shown.
 - `tests/test_mcp.py`: **end to end over real MCP**. It starts the server over stdio like an IDE does,
   breaks a locator in a generated project, then runs → diagnoses → inspects → proposes → applies → re-runs
-  green against a local practice shop (needs Node.js; set `PW_TEST_VERSION` to pin `@playwright/test` to
-  your installed browser build).
+  green against a local practice shop, then shows that the next failure on that element brings up the fix
+  from memory. A triage run groups two tests broken by one locator and spots a flaky test (needs Node.js;
+  set `PW_TEST_VERSION` to pin `@playwright/test` to your installed browser build).
 
 Tested with MCP clients from SDK 1.x and 2.x (protocol 2025-11-25 and newer).
 
@@ -133,3 +186,6 @@ Tested with MCP clients from SDK 1.x and 2.x (protocol 2025-11-25 and newer).
   code, locators, live page) and that it can't change code without you.
 - Tests that depend on data or timing outside the browser (emails, back-end jobs) can be run and
   explained, but their fixes usually need a human.
+- Selenium: the page snapshot is the screenshot BaseTest saves (no accessibility snapshot); `inspect_page`
+  needs Python Playwright's Chromium (step 1). Flaky detection re-runs tests, so a slow suite takes longer
+  to triage: use `spec` or `grep` to triage part of it.

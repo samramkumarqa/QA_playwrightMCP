@@ -21,6 +21,7 @@ MAX_SNAPSHOT = 6000
 
 @dataclass
 class TestOutcome:
+    __test__ = False  # not a pytest test class
     title: str
     file: str
     line: int
@@ -49,8 +50,23 @@ def clean(text: str) -> str:
 
 # ------------------------------------------------------------- running
 
-def run_tests(project: Project, spec: str = "", grep: str = "", headed: bool = False,
-              timeout: int = 900) -> list[TestOutcome]:
+def run_tests(project: Project, spec: str = "", grep: str = "", targets: list[str] | None = None,
+              save: bool = True) -> list[TestOutcome]:
+    """Run tests (all, one spec, a title filter, or exact targets "file:line") and keep the result for
+    get_failure_details. save=False leaves the last run as it was (used for re-runs during triage)."""
+    if project.is_selenium:
+        from . import selenium
+
+        outcomes = selenium.run_tests(project, spec, grep, targets)
+    else:
+        outcomes = _run_playwright(project, spec, grep, targets)
+    if save:
+        (project.state_dir / "last-outcomes.json").write_text(json.dumps([asdict(o) for o in outcomes], indent=1))
+    return outcomes
+
+
+def _run_playwright(project: Project, spec: str = "", grep: str = "", targets: list[str] | None = None,
+                    headed: bool = False, timeout: int = 900) -> list[TestOutcome]:
     problems = project.setup_problems()
     if problems:
         raise ProjectError(" ".join(problems))
@@ -61,8 +77,8 @@ def run_tests(project: Project, spec: str = "", grep: str = "", headed: bool = F
         project.path(spec)  # validates the path
     report = project.state_dir / "last-run.json"
     report.unlink(missing_ok=True)
-    cmd = [npx, "playwright", "test", *([spec] if spec else []), "--reporter=json"]
-    if grep:
+    cmd = [npx, "playwright", "test", *(targets or ([spec] if spec else [])), "--reporter=json", "--retries=0"]
+    if grep and not targets:
         cmd += ["-g", grep]
     if headed:
         cmd.append("--headed")
@@ -80,7 +96,6 @@ def run_tests(project: Project, spec: str = "", grep: str = "", headed: bool = F
         errors = json.loads(report.read_text(encoding="utf-8")).get("errors") or []
         msg = "; ".join(clean(e.get("message", "")) for e in errors)[:2000]
         raise ProjectError(f"No tests ran. {msg or 'Check the spec path or the -g filter.'}")
-    (project.state_dir / "last-outcomes.json").write_text(json.dumps([asdict(o) for o in outcomes], indent=1))
     return outcomes
 
 
@@ -194,6 +209,8 @@ def find_outcome(outcomes: list[TestOutcome], test: str) -> TestOutcome:
 def failure_details(project: Project, o: TestOutcome) -> str:
     if not o.failed:
         return f"{o.title} did not fail (status: {o.status}{', ' + o.note if o.note else ''})."
+    if project.is_selenium:
+        return _selenium_details(project, o)
     parts = [f"TEST: {o.title}", f"SPEC: {o.id}", f"STATUS: {o.status}", "", "ERROR:", o.error]
 
     spec_frame = next(((f, n) for f, n in o.frames if f == o.file), None) or (
@@ -223,6 +240,34 @@ def failure_details(project: Project, o: TestOutcome) -> str:
         parts += ["", "HINTS:"] + [f"- {h}" for h in hints]
     if o.screenshot:
         parts += ["", f"Screenshot: {o.screenshot}"]
+    return "\n".join(parts)
+
+
+def _selenium_details(project: Project, o: TestOutcome) -> str:
+    from . import selenium
+
+    parts = [f"TEST: {o.title}", f"FILE: {o.id}", f"STATUS: {o.status}", "", "ERROR:", o.error]
+    spec_frame = next(((f, n) for f, n in o.frames if f == o.file), None)
+    if spec_frame:
+        f, n = spec_frame
+        parts += ["", f"FAILING STEP in {f} (line {n} marked >>):", _excerpt(project, f, n, before=14, after=4)]
+        used = selenium.elements_on_lines(project, _lines(project, f, n - 1, n))
+        if used:
+            parts += ["", "PAGE OBJECT ELEMENTS ON THOSE LINES (locators come from the object repository):"]
+            parts += [f"- {project.use(e['page'], e['name'])} -> {e.get('strategy')}={e.get('value')!r}  [{e['file']}]"
+                      for e in used]
+    other = [(f, n) for f, n in o.frames if f != o.file]
+    if other:
+        f, n = other[0]
+        parts += ["", f"ALSO IN THE STACK: {f} line {n}:", _excerpt(project, f, n, before=3, after=2)]
+    hints = selenium.diagnose(project, o.error)
+    if spec_frame and ".waitForPage()" in _lines(project, spec_frame[0], spec_frame[1], spec_frame[1]):
+        hints.append("waitForPage() timed out: the browser never reached this page. The step before it went "
+                     "somewhere else (wrong button, or a failed action), or the page's URL changed.")
+    if hints:
+        parts += ["", "HINTS:"] + [f"- {h}" for h in hints]
+    if o.screenshot:
+        parts += ["", f"Screenshot of the browser when it failed: {o.screenshot}"]
     return "\n".join(parts)
 
 

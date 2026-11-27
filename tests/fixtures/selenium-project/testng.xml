@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+<suite name="Regression" verbose="1">
+  <test name="All requirements">
+    <classes>
+      <class name="com.automation.tests.FR01Test"/>
+      <class name="com.automation.tests.FR02Test"/>
+      <class name="com.automation.tests.FR03Test"/>
+      <class name="com.automation.tests.FR04Test"/>
+      <class name="com.automation.tests.FR05Test"/>
+    </classes>
+  </test>
+</suite>

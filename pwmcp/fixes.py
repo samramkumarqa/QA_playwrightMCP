@@ -15,9 +15,10 @@ import time
 import uuid
 from pathlib import Path
 
+from . import memory
 from .project import Project, ProjectError
 
-EDITABLE = {".js", ".ts", ".mjs", ".cjs", ".json"}
+EDITABLE = {".js", ".ts", ".mjs", ".cjs", ".json", ".java", ".properties", ".xml"}
 
 
 def _sha(text: str) -> str:
@@ -46,9 +47,46 @@ def _check_syntax(path: Path, new_text: str) -> None:
         if r.returncode:
             msg = r.stderr.replace(str(tmp), path.name).strip().splitlines()
             raise ProjectError("The change would break the JavaScript syntax:\n" + "\n".join(msg[:8]))
+    elif path.suffix == ".java":
+        errors = java_syntax_errors(new_text)
+        if errors:
+            raise ProjectError("The change would break the Java syntax:\n" + "\n".join(errors))
+    elif path.suffix == ".xml":
+        import xml.etree.ElementTree as ET
+
+        try:
+            ET.fromstring(new_text.encode("utf-8"))
+        except ET.ParseError as e:
+            raise ProjectError(f"The change would make {path.name} invalid XML: {e}")
 
 
-def propose_fix(project: Project, file: str, old_text: str, new_text: str, reason: str) -> dict:
+def java_syntax_errors(source: str, limit: int = 5) -> list[str]:
+    """Line-numbered Java parse errors (tree-sitter), or [] when the file parses."""
+    import tree_sitter_java as tsj
+    from tree_sitter import Language, Parser
+
+    src = source.encode("utf-8")
+    tree = Parser(Language(tsj.language())).parse(src)
+    if not tree.root_node.has_error:
+        return []
+    out: list[str] = []
+
+    def walk(n):
+        if len(out) >= limit:
+            return
+        if n.type == "ERROR" or n.is_missing:
+            what = f"missing {n.type}" if n.is_missing else f"unexpected '{src[n.start_byte:n.end_byte].decode()[:40].strip()}'"
+            out.append(f"line {n.start_point[0] + 1}: {what}")
+            return
+        if n.has_error:
+            for c in n.children:
+                walk(c)
+
+    walk(tree.root_node)
+    return out or ["the code no longer parses as Java"]
+
+
+def propose_fix(project: Project, file: str, old_text: str, new_text: str, reason: str, test: str = "") -> dict:
     path = project.path(file)
     if path.suffix not in EDITABLE:
         raise ProjectError(f"Only {', '.join(sorted(EDITABLE))} files can be changed.")
@@ -71,7 +109,7 @@ def propose_fix(project: Project, file: str, old_text: str, new_text: str, reaso
     fix = {
         "id": uuid.uuid4().hex[:8], "file": rel, "reason": reason.strip(), "diff": diff,
         "old_text": old_text, "new_text": new_text, "base_sha": _sha(current), "created": time.time(),
-        "status": "pending",
+        "status": "pending", "test": test.strip(),
     }
     (_pending_dir(project) / f"{fix['id']}.json").write_text(json.dumps(fix, indent=1))
     return fix
@@ -101,6 +139,7 @@ def apply_fix(project: Project, fix_id: str) -> dict:
     path.write_text(updated, encoding="utf-8")
     fix.update(status="applied", applied=time.time(), applied_sha=_sha(updated))
     f.write_text(json.dumps(fix, indent=1))
+    memory.record_fix(project, fix)
     return fix
 
 
@@ -115,6 +154,7 @@ def undo_fix(project: Project, fix_id: str) -> dict:
     path.write_text(backup.read_text(encoding="utf-8"), encoding="utf-8")
     fix["status"] = "undone"
     f.write_text(json.dumps(fix, indent=1))
+    memory.record_undo(project, fix_id)
     return fix
 
 

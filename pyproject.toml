@@ -1,10 +1,10 @@
 [project]
 name = "playwright-fixer-mcp"
-version = "1.0.0"
-description = "MCP server that lets the AI in your IDE run, diagnose and fix Playwright tests, with human approval before any change"
+version = "2.0.0"
+description = "MCP server that lets the AI in your IDE run, triage, diagnose and fix Playwright and Selenium tests, with human approval before any change"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["mcp==2.3.0"]
+dependencies = ["mcp==2.3.0", "playwright>=1.50", "tree-sitter==0.26.1", "tree-sitter-java==0.23.5"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
