@@ -36,7 +36,7 @@ def test_server_lists_tools_and_prompt(bare_project):
     tools, prompts, err, text = asyncio.run(go())
     assert set(tools) == {"run_tests", "triage_failures", "get_failure_details", "inspect_page", "find_elements",
                           "read_file", "list_project_files", "propose_fix", "apply_fix", "undo_fix", "list_fixes",
-                          "recall", "remember"}
+                          "recall", "remember", "suggest_locator_fix"}
     assert tools["apply_fix"].annotations.destructive_hint is True
     assert tools["get_failure_details"].annotations.read_only_hint is True
     assert sorted(prompts) == ["fix_failing_test", "triage_suite"]

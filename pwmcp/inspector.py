@@ -13,11 +13,18 @@ SCRIPT = Path(__file__).with_name("inspect_page.js")
 
 
 def inspect_page(project: Project, url_path: str = "/", login: bool = True, timeout: int = 120) -> str:
+    data = inspect_data(project, url_path, login, timeout)
+    how = "Put a locator in the object repository JSON as shown" if project.is_selenium else ""
+    return format_inspection(data, how=how)
+
+
+def inspect_data(project: Project, url_path: str = "/", login: bool = True, timeout: int = 120) -> dict:
+    """The page's elements as data: {url, title, loggedIn, elements: [{tag, type, text, label, testId, id,
+    visible, locator, unique, matches}], error?}."""
     if project.is_selenium:
         from . import inspect_py
 
-        return format_inspection(inspect_py.inspect_page(project, url_path, login),
-                                 how="Put a locator in the object repository JSON as shown")
+        return inspect_py.inspect_page(project, url_path, login)
     problems = project.setup_problems()
     if problems:
         raise ProjectError(" ".join(problems))
@@ -30,13 +37,12 @@ def inspect_page(project: Project, url_path: str = "/", login: bool = True, time
     except subprocess.TimeoutExpired:
         raise ProjectError(f"Opening {url_path} took longer than {timeout} s.")
     try:
-        data = json.loads(r.stdout)
+        return json.loads(r.stdout)
     except json.JSONDecodeError:
         err = (r.stderr or r.stdout).strip()
         if "Executable doesn't exist" in err:
             raise ProjectError("Playwright's browser isn't installed: run `npx playwright install chromium` in the project.")
         raise ProjectError(f"Couldn't inspect the page: {err[-1500:]}")
-    return format_inspection(data)
 
 
 def format_inspection(data: dict, how: str = "") -> str:

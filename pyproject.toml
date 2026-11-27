@@ -1,6 +1,6 @@
 [project]
 name = "playwright-fixer-mcp"
-version = "2.0.0"
+version = "2.1.0"
 description = "MCP server that lets the AI in your IDE run, triage, diagnose and fix Playwright and Selenium tests, with human approval before any change"
 readme = "README.md"
 requires-python = ">=3.10"

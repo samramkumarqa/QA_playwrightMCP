@@ -13,7 +13,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from . import fixes, inspector, memory, runner, triage
+from . import fixes, inspector, memory, runner, service, suggest, triage
 from .project import Project, ProjectError
 
 INSTRUCTIONS = """\
@@ -34,7 +34,7 @@ To fix a failing test:
 1. run_tests (one spec file or a filter like "TC-004"), then get_failure_details for the failing test.
    Read its MEMORY section first: an earlier fix for the same test or element tells you what worked
    before; a fix that was undone or didn't work tells you what not to try again.
-2. Find the root cause. Use inspect_page to see the real locators on a page and find_elements to
+2. Find the root cause. For an out-of-date locator, try suggest_locator_fix first. Use inspect_page to see the real locators on a page and find_elements to
    reuse existing page objects. Prefer fixing a wrong locator in the object repository JSON (one
    place) over editing tests. An assertion that sees a different value may be an app defect: say so
    and ask before changing expected values.
@@ -46,7 +46,7 @@ Fixes are remembered automatically. Use remember only when the user asks you to 
 Never read or print the .env file or credentials.
 """
 
-mcp = MCPServer(name="playwright-fixer", title="Playwright Test Fixer", instructions=INSTRUCTIONS, version="2.0.0")
+mcp = MCPServer(name="playwright-fixer", title="Playwright Test Fixer", instructions=INSTRUCTIONS, version="2.1.0")
 
 READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
@@ -109,24 +109,7 @@ async def get_failure_details(test: str = "", project_dir: str = "") -> str:
     test: part of the test title (e.g. "TC-004") or "file:line"; empty = first failing test.
     """
     p = _project(project_dir)
-
-    def work():
-        o = runner.find_outcome(runner.last_outcomes(p), test)
-        text = runner.failure_details(p, o)
-        if not o.failed:
-            return text
-        category, signature = triage.classify(p, o)
-        memory.remember_diagnosis(p, o.title, category, signature, o.error)
-        values = [str(e.get("value", "")) for page in p.repository().values()
-                  for e in page.get("elements", {}).values() if str(e.get("value", "")) in o.error]
-        mem = memory.related(p, o.title, files=[f for f, _ in o.frames] + [x["file"] for x in p.elements_matching(o.error)],
-                             values=values, signature=signature)
-        text += f"\n\nCAUSE TYPE: {category} ({triage.CATEGORIES[category]})"
-        text += "\n\nMEMORY (earlier fixes, flaky history, notes):\n" + (
-            "\n".join(f"- {m}" for m in mem) if mem else "- nothing recorded for this test or element yet")
-        return text
-
-    return await _call(work)
+    return await _call(service.explain, p, test)
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
@@ -221,6 +204,26 @@ async def list_fixes(project_dir: str = "") -> str:
     return "\n".join(f"- {f['id']} [{f['status']}] {f['file']}: {f['reason']}" for f in items) or "No fixes yet."
 
 
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
+async def suggest_locator_fix(test: str = "", project_dir: str = "") -> str:
+    """For a test that failed because a locator no longer matches: open the element's page and find
+    the element that is clearly the same one today (same text/label, kind, similar test id, unique),
+    then PROPOSE the object-repository change (nothing written). Fast and deterministic; use it before
+    working out a locator fix yourself. Show the diff and ask before apply_fix."""
+    p = _project(project_dir)
+
+    def work():
+        s = suggest.suggest_for(p, test)
+        if not s.get("ok"):
+            return s["message"]
+        fx = s["fix"]
+        return (f"Proposed fix {fx['id']} for {fx['file']} (nothing written yet).\nReason: {fx['reason']}\n\n"
+                f"```diff\n{fx['diff']}```\n\nAsk the user to approve. Only after they say yes, call apply_fix "
+                f"with fix_id=\"{fx['id']}\".")
+
+    return await _call(work)
+
+
 # ------------------------------------------------------------- memory
 
 @mcp.tool(annotations=READ)
@@ -268,6 +271,13 @@ def fix_failing_test(test: str = "") -> str:
 
 
 def main() -> None:
+    """No arguments: the MCP server (how an IDE starts it). With a command: the command-line mode."""
+    import sys
+
+    if len(sys.argv) > 1:
+        from . import cli
+
+        sys.exit(cli.main(sys.argv[1:]))
     mcp.run("stdio")
 
 

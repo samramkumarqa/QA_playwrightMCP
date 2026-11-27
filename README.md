@@ -72,6 +72,7 @@ AI:   → apply_fix("3f9a1c2e")  → run_tests(grep="TC-004")   1 passed ✅
 | `inspect_page(url_path)` | Opens the page in a headless browser (logging in with the project's own `LoginPage` and `.env`) and lists elements with working locators, and whether each is **unique** and **visible**. For Selenium projects the locators are shown as object-repository entries (`"strategy": "testId", "value": "checkout"`), ready for the JSON. |
 | `find_elements(query)` | Searches the object repository (`"cart button"` → `commonPage.shoppingCartLink`) so fixes reuse page objects instead of raw locators. |
 | `read_file`, `list_project_files` | Project files with line numbers. `.env`, `node_modules` and `.git` are off limits. |
+| `suggest_locator_fix(test)` | For an out-of-date locator: opens the element's page, finds the element that is clearly the same one today (same text, kind, similar test id, unique) and **proposes** the object-repository change. No AI involved; it says so when no candidate is clearly best. |
 | `propose_fix(file, old_text, new_text, reason, test)` | Prepares a change and returns a **diff + fix id**. **Writes nothing.** Rejects changes that would break JSON, JavaScript (`node --check`), Java (tree-sitter) or XML syntax. |
 | `apply_fix(fix_id)` | Writes an approved fix, after checking the file hasn't changed since the proposal; keeps a backup. |
 | `undo_fix(fix_id)`, `list_fixes()` | Restore the backup; see pending / applied / undone fixes. |
@@ -122,7 +123,12 @@ restart, then sign in with your GitHub account (Copilot icon in the toolbar).
 
 **4. Add the server:** Settings → Tools → **GitHub Copilot** → **Model Context Protocol (MCP)** →
 **Configure**. This opens `mcp.json`: paste [`examples/copilot/mcp.json`](examples/copilot/mcp.json)
-with your two paths, and save. The server shows up with its 13 tools.
+with your two paths, and save.
+
+**Check it's running / restart it:** in Copilot Chat (Agent mode) click the **tools icon** (sliders)
+next to the model picker. The **Configure Tools** dialog lists `playwright-fixer` as **Running** with
+**14 tools, 2 prompts**, and has **Stop** and **Restart** links. Use **Restart** after `git pull` or
+after editing `mcp.json`.
 
 **5. Use it:** open Copilot Chat, switch the mode to **Agent**, and ask *"Run the tests and fix the
 failing ones"*. Copilot asks before each tool call; approve `apply_fix` only for a diff you agree with.
@@ -138,6 +144,34 @@ The server is a standard stdio MCP server, so the same command works in any clie
 ```
 - **Claude Code** (JetBrains plugin / terminal): `claude mcp add playwright-fixer -e PW_PROJECT_DIR=$PWD -- ~/AI/QA_playwrightMCP/.venv/bin/playwright-fixer`
 - **JetBrains AI Assistant** and **DevoxxGenie** (works with a Groq key): add the JSON above in their MCP settings.
+
+### Using a local AI (no cloud): Ollama + DevoxxGenie
+If the company doesn't allow cloud AI, the model can run on your own machine:
+1. Install [Ollama](https://ollama.com) and pull a model that handles tool calls, e.g.
+   `ollama pull qwen2.5-coder:14b` (16 GB RAM or more; `qwen2.5-coder:7b` on smaller machines).
+2. IntelliJ → Settings → Plugins → Marketplace → **DevoxxGenie** → Install.
+3. DevoxxGenie settings: choose **Ollama** as the provider and pick the model; under **MCP**, enable MCP
+   and add a server with the command `…/.venv/bin/playwright-fixer` and the env
+   `PW_PROJECT_DIR=<your test project>`.
+4. Chat as usual (*"Run the tests and fix TC-004"*). Nothing leaves your machine. Local models are slower
+   and weaker at diagnosis than cloud ones, so `suggest_locator_fix` and `triage_failures` (which need no
+   AI) do more of the work.
+
+### No AI at all: the command line
+The same checks run in a terminal or a CI job without any AI plugin:
+```bash
+cd ~/AI/playwright-pom-saucedemo-com          # or pass --project <folder>
+playwright-fixer triage                        # flaky vs real failures, grouped by cause (exit 1 on real failures)
+playwright-fixer explain TC-004                # why it failed: lines, locators, hints, cause type, memory
+playwright-fixer suggest TC-004                # proposes a locator fix from the live page, asks y/N before applying
+playwright-fixer inspect /cart.html            # working locators on a page
+playwright-fixer fixes | apply <id> | undo <id>
+playwright-fixer recall checkout | note "Checkout ids change every release" --test TC-004
+playwright-fixer run -g TC-004 | elements cart
+```
+Without arguments `playwright-fixer` starts the MCP server (that's how IDEs run it). In CI, add
+`--fail-on-flaky` to `triage` to fail the build on flaky tests too. On Windows the command is
+`.venv\Scripts\playwright-fixer.exe`.
 
 Every tool also takes an optional `project_dir`, so one server can work on several projects.
 
@@ -173,6 +207,8 @@ pytest
   is replaced by `tests/fake_mvn.py`, which writes real-format Surefire reports.
 - `tests/test_memory.py`: fixes and whether they held (worked / didn't / undone), flaky history, notes,
   and what a failure is shown.
+- `tests/test_cli.py`: the command line (run, explain, suggest, apply only with a yes, triage, undo, notes)
+  and AI-free locator suggestions on a Playwright project and a Selenium project against the practice shop.
 - `tests/test_mcp.py`: **end to end over real MCP**. It starts the server over stdio like an IDE does,
   breaks a locator in a generated project, then runs → diagnoses → inspects → proposes → applies → re-runs
   green against a local practice shop, then shows that the next failure on that element brings up the fix
